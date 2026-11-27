@@ -318,7 +318,7 @@ def page_dashboard(guest=False):
 # ── Trámites Abiertos ──
 def page_abiertos():
     st.header("📂 Trámites Abiertos")
-    st.caption("Marca el check de uno o varios y finalízalos.")
+    st.caption("Marca el check de uno o varios (o todos) y finalízalos. Las observaciones se guardan al ejecutar.")
 
     c1, c2, c3 = st.columns(3)
     with c1:
@@ -352,8 +352,14 @@ def page_abiertos():
 
     st.write(f"**{len(df)}** trámites abiertos")
 
+    # Check general: seleccionar / deseleccionar todos
+    seleccionar_todos = st.checkbox(
+        f"☑ Seleccionar TODOS los {len(df)} trámites de la lista",
+        key="ab_select_all",
+    )
+
     df_sel = df.copy()
-    df_sel.insert(0, "Seleccionar", False)
+    df_sel.insert(0, "Seleccionar", seleccionar_todos)
 
     edited = st.data_editor(
         df_sel,
@@ -366,7 +372,7 @@ def page_abiertos():
             "asignado_a": st.column_config.TextColumn("Inspector", disabled=True),
             "fecha_asignacion": st.column_config.TextColumn("Asignación", disabled=True),
             "estado": st.column_config.TextColumn("Estado", disabled=True),
-            "observaciones": st.column_config.TextColumn("Observaciones", disabled=True),
+            "observaciones": st.column_config.TextColumn("Observaciones previas", disabled=True),
         },
         hide_index=True,
         use_container_width=True,
@@ -377,25 +383,37 @@ def page_abiertos():
     seleccionados = edited[edited["Seleccionar"] == True]["id"].tolist()
 
     st.divider()
-    c1, c2 = st.columns(2)
-    with c1:
-        fecha_ejec = st.date_input("Fecha de ejecución", value=date.today(), key="ab_fejec")
-    with c2:
-        obs_extra = st.text_input("Observación adicional (opcional)", key="ab_obs")
+    st.subheader("Finalizar seleccionados")
+    st.caption("La observación que escribas aquí se agregará al trámite al marcarlo como EJECUTADO.")
 
-    if st.button(f"✅ Marcar {len(seleccionados)} seleccionados como EJECUTADO", type="primary",
-                 disabled=len(seleccionados) == 0):
+    fecha_ejec = st.date_input("Fecha de ejecución", value=date.today(), key="ab_fejec")
+    obs_extra = st.text_area(
+        "Observación de ejecución (se guarda al finalizar)",
+        key="ab_obs",
+        height=100,
+        placeholder="Ej: Cerrada llave de corte, lectura 1234. Usuario presente...",
+    )
+
+    n = len(seleccionados)
+    if st.button(f"✅ Marcar {n} seleccionado(s) como EJECUTADO", type="primary",
+                 disabled=n == 0):
         for tid in seleccionados:
             row = df[df["id"] == tid].iloc[0]
-            obs_actual = row["observaciones"] or ""
-            nueva_obs = (obs_actual + " | " + obs_extra).strip(" |") if obs_extra else obs_actual
+            obs_actual = (row["observaciones"] or "").strip()
+            if obs_extra and obs_extra.strip():
+                if obs_actual:
+                    nueva_obs = obs_actual + " | " + obs_extra.strip()
+                else:
+                    nueva_obs = obs_extra.strip()
+            else:
+                nueva_obs = obs_actual or None
             execute("""
                 UPDATE tramites
                 SET fecha_ejecucion=?, estado='EJECUTADO',
                     observaciones=?, updated_at=CURRENT_TIMESTAMP
                 WHERE id=?
-            """, (fecha_ejec.isoformat(), nueva_obs or None, int(tid)))
-        st.success(f"✅ {len(seleccionados)} trámite(s) marcados como EJECUTADO.")
+            """, (fecha_ejec.isoformat(), nueva_obs, int(tid)))
+        st.success(f"✅ {n} trámite(s) marcados como EJECUTADO.")
         st.rerun()
 
 # ── Nuevo Trámite ──
