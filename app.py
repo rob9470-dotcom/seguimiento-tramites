@@ -1,57 +1,48 @@
 """
 Sistema de Seguimiento de Trámites - EP-EMAPA
-Web app optimizada para celular y escritorio.
+Versión mejorada: login, tema oscuro, trámites abiertos con checks,
+filtros, colores por estado, resumen del día y PDF.
 """
 import streamlit as st
 import sqlite3
 import pandas as pd
 import plotly.express as px
-from datetime import date
+from datetime import date, datetime, timedelta
 from pathlib import Path
 import re
 
-DB_PATH = Path(__file__).parent / "tramites.db"
-
-# ───────────────────────── Config página ─────────────────────────
 st.set_page_config(
     page_title="Seguimiento Trámites | EP-EMAPA",
     page_icon="💧",
     layout="wide",
-    initial_sidebar_state="collapsed",   # mejor en celular
+    initial_sidebar_state="expanded",
 )
 
-# CSS para que se vea bien en el celular
+DB_PATH = Path(__file__).parent / "tramites.db"
+USER_OK = "RCAMPANA"
+PASS_OK = "BATTOUCH"
+
+# ── Tema oscuro ──
 st.markdown("""
 <style>
-    /* Botones más grandes y fáciles de tocar */
+    .stApp { background-color: #0e1117; color: #fafafa; }
+    section[data-testid="stSidebar"] { background-color: #1a1d24; }
+    section[data-testid="stSidebar"] * { color: #e0e0e0 !important; }
     .stButton > button {
-        width: 100%;
-        min-height: 3rem;
-        font-size: 1.05rem;
-        border-radius: 10px;
+        width: 100%; min-height: 2.8rem; font-size: 1.05rem;
+        border-radius: 8px; background-color: #1f6feb; color: white; border: none;
     }
-    /* Métricas más legibles */
-    [data-testid="stMetricValue"] {
-        font-size: 1.6rem;
+    .stButton > button:hover { background-color: #388bfd; color: white; }
+    .stTextInput input, .stSelectbox div[data-baseweb], .stDateInput input, .stNumberInput input {
+        background-color: #21262d !important; color: #f0f0f0 !important;
+        border: 1px solid #30363d !important;
     }
-    /* Espaciado más cómodo en móvil */
-    .block-container {
-        padding-top: 1rem;
-        padding-bottom: 2rem;
-    }
-    /* Tablas con scroll horizontal en celular */
-    .stDataFrame {
-        overflow-x: auto;
-    }
-    /* Sidebar más limpia */
-    section[data-testid="stSidebar"] .stRadio label {
-        font-size: 1.05rem;
-        padding: 0.35rem 0;
-    }
+    [data-testid="stMetricValue"] { font-size: 1.5rem; color: #58a6ff !important; }
+    [data-testid="stMetricLabel"] { color: #8b949e !important; }
+    h1, h2, h3 { color: #f0f6fc !important; }
+    section[data-testid="stSidebar"] .stRadio label { font-size: 1.05rem; padding: 0.4rem 0; }
 </style>
 """, unsafe_allow_html=True)
-
-# ───────────────────────── Helpers DB ─────────────────────────
 
 def get_conn():
     conn = sqlite3.connect(DB_PATH, check_same_thread=False)
@@ -74,37 +65,72 @@ def execute(sql, params=None):
     return last_id
 
 def get_mes_semana(d: date):
-    meses = ["ENERO", "FEBRERO", "MARZO", "ABRIL", "MAYO", "JUNIO",
-             "JULIO", "AGOSTO", "SEPTIEMBRE", "OCTUBRE", "NOVIEMBRE", "DICIEMBRE"]
-    mes = meses[d.month - 1]
-    semana = f"S{(d.day - 1) // 7 + 1}"
-    return mes, semana
+    meses = ["ENERO","FEBRERO","MARZO","ABRIL","MAYO","JUNIO",
+             "JULIO","AGOSTO","SEPTIEMBRE","OCTUBRE","NOVIEMBRE","DICIEMBRE"]
+    return meses[d.month-1], f"S{(d.day-1)//7+1}"
 
-# ───────────────────────── Catálogos ─────────────────────────
-
-TIPOS = [
-    "CORTE", "RECONEXION", "TAPONAMIENTO DEFINITIVO",
-    "SOLICITUD DE TRABAJO", "REHABILITACION DE SERVICIO",
-    "TRAMITE DE SISTEMA", "NOT", "OTRO",
-]
-SECTORES = ["NORTE", "CENTRO", "SUR"]
-ESTADOS = ["EN TRAMITE", "PENDIENTE", "EJECUTADO"]
+TIPOS = ["CORTE","RECONEXION","TAPONAMIENTO DEFINITIVO","SOLICITUD DE TRABAJO",
+         "REHABILITACION DE SERVICIO","TRAMITE DE SISTEMA","NOT","OTRO"]
+SECTORES = ["NORTE","CENTRO","SUR"]
+ESTADOS = ["EN TRAMITE","PENDIENTE","EJECUTADO"]
 
 def get_asignados():
     df = query_df("SELECT DISTINCT asignado_a FROM tramites WHERE asignado_a IS NOT NULL ORDER BY asignado_a")
     return df["asignado_a"].tolist() if not df.empty else []
 
-# ───────────────────────── Dashboard ─────────────────────────
+def color_estado(val):
+    if val == "EJECUTADO": return "background-color:#238636;color:white"
+    if val == "EN TRAMITE": return "background-color:#9e6a03;color:white"
+    if val == "PENDIENTE": return "background-color:#da3633;color:white"
+    return ""
 
+def check_login():
+    if "logged_in" not in st.session_state:
+        st.session_state.logged_in = False
+    if st.session_state.logged_in:
+        return True
+    st.markdown("## 💧 Seguimiento de Trámites — EP-EMAPA")
+    st.markdown("### Iniciar sesión")
+    with st.form("login_form"):
+        user = st.text_input("Usuario")
+        pwd = st.text_input("Contraseña", type="password")
+        ok = st.form_submit_button("Entrar", type="primary")
+        if ok:
+            if user.strip().upper() == USER_OK and pwd == PASS_OK:
+                st.session_state.logged_in = True
+                st.rerun()
+            else:
+                st.error("Usuario o contraseña incorrectos")
+    st.stop()
+
+def generar_pdf_resumen(texto, titulo="Resumen de Trámites"):
+    try:
+        from fpdf import FPDF
+        pdf = FPDF()
+        pdf.add_page()
+        pdf.set_font("Helvetica", "B", 16)
+        pdf.cell(0, 12, titulo, ln=True, align="C")
+        pdf.set_font("Helvetica", "", 10)
+        pdf.cell(0, 8, f"Generado: {datetime.now().strftime('%d/%m/%Y %H:%M')}", ln=True, align="C")
+        pdf.ln(8)
+        pdf.set_font("Helvetica", "", 11)
+        for line in texto.split("\n"):
+            pdf.multi_cell(0, 7, line)
+        return bytes(pdf.output())
+    except Exception:
+        return texto.encode("utf-8")
+
+# ── Dashboard ──
 def page_dashboard():
     st.header("📊 Dashboard")
-
-    with st.expander("📅 Filtros de fecha y tipo", expanded=True):
-        c1, c2 = st.columns(2)
+    with st.expander("📅 Filtros", expanded=True):
+        c1, c2, c3 = st.columns(3)
         with c1:
             fecha_desde = st.date_input("Desde", value=date(2025, 9, 1), key="dash_desde")
         with c2:
             fecha_hasta = st.date_input("Hasta", value=date.today(), key="dash_hasta")
+        with c3:
+            filtro_insp = st.selectbox("Inspector", ["Todos"] + get_asignados(), key="dash_insp")
         filtro_tipo = st.multiselect("Tipo de servicio", TIPOS, default=[], key="dash_tipo")
 
     where = ["fecha_asignacion BETWEEN ? AND ?"]
@@ -112,9 +138,11 @@ def page_dashboard():
     if filtro_tipo:
         where.append(f"tipo IN ({','.join('?'*len(filtro_tipo))})")
         params.extend(filtro_tipo)
+    if filtro_insp != "Todos":
+        where.append("asignado_a = ?")
+        params.append(filtro_insp)
 
     df = query_df(f"SELECT * FROM tramites WHERE {' AND '.join(where)} ORDER BY fecha_asignacion DESC", params)
-
     if df.empty:
         st.warning("No hay registros en el rango seleccionado.")
         return
@@ -124,188 +152,109 @@ def page_dashboard():
     abiertos = len(df[df["estado"].isin(["EN TRAMITE", "PENDIENTE"])])
     pct = (ejecutados / total * 100) if total else 0
 
-    # KPIs en fila (se adaptan bien en celular)
-    k1, k2, k3 = st.columns(3)
-    k1.metric("Total", f"{total:,}")
+    hoy = date.today()
+    inicio_semana = hoy - timedelta(days=hoy.weekday())
+    df["_f"] = pd.to_datetime(df["fecha_asignacion"], errors="coerce").dt.date
+    hoy_df = df[df["_f"] == hoy]
+    sem_df = df[df["_f"] >= inicio_semana]
+
+    k1, k2, k3, k4 = st.columns(4)
+    k1.metric("Total período", f"{total:,}")
     k2.metric("Ejecutados", f"{ejecutados:,}", f"{pct:.0f}%")
     k3.metric("Abiertos", f"{abiertos:,}")
+    k4.metric("Hoy", f"{len(hoy_df):,}")
+
+    st.subheader("📌 Resumen del día y de la semana")
+    cortes_hoy = len(hoy_df[hoy_df["tipo"] == "CORTE"])
+    recon_hoy = len(hoy_df[hoy_df["tipo"] == "RECONEXION"])
+    cortes_sem = len(sem_df[sem_df["tipo"] == "CORTE"])
+    recon_sem = len(sem_df[sem_df["tipo"] == "RECONEXION"])
+
+    resumen = (
+        f"HOY ({hoy.strftime('%d/%m/%Y')})\n"
+        f"  - Total tramites: {len(hoy_df)}\n"
+        f"  - Cortes: {cortes_hoy}\n"
+        f"  - Reconexiones: {recon_hoy}\n"
+        f"  - Otros: {len(hoy_df) - cortes_hoy - recon_hoy}\n\n"
+        f"ESTA SEMANA (desde {inicio_semana.strftime('%d/%m/%Y')})\n"
+        f"  - Total tramites: {len(sem_df)}\n"
+        f"  - Cortes: {cortes_sem}\n"
+        f"  - Reconexiones: {recon_sem}\n"
+        f"  - Otros: {len(sem_df) - cortes_sem - recon_sem}\n\n"
+        f"PERIODO SELECCIONADO ({fecha_desde} -> {fecha_hasta})\n"
+        f"  - Total: {total}\n"
+        f"  - Ejecutados: {ejecutados} ({pct:.1f}%)\n"
+        f"  - Abiertos: {abiertos}\n"
+    )
+    if filtro_insp != "Todos":
+        resumen += f"  - Inspector filtrado: {filtro_insp}\n"
+
+    st.code(resumen, language=None)
+
+    pdf_bytes = generar_pdf_resumen(resumen, "Resumen de Tramites - EP-EMAPA")
+    st.download_button(
+        "📄 Descargar resumen en PDF",
+        data=pdf_bytes,
+        file_name=f"resumen_tramites_{hoy.isoformat()}.pdf",
+        mime="application/pdf",
+        use_container_width=True,
+    )
 
     st.divider()
-
-    # Gráfico por mes
     st.subheader("Actividades por mes")
     df["mes_ord"] = pd.to_datetime(df["fecha_asignacion"], errors="coerce").dt.to_period("M").astype(str)
     por_mes = df.groupby("mes_ord").size().reset_index(name="cantidad")
-    fig = px.bar(por_mes, x="mes_ord", y="cantidad", text="cantidad",
-                 color_discrete_sequence=["#0d6efd"])
-    fig.update_layout(margin=dict(l=10, r=10, t=30, b=10), height=320,
+    fig = px.bar(por_mes, x="mes_ord", y="cantidad", text="cantidad", color_discrete_sequence=["#58a6ff"])
+    fig.update_layout(template="plotly_dark", margin=dict(l=10,r=10,t=30,b=10), height=320,
                       xaxis_title=None, yaxis_title=None, showlegend=False)
     st.plotly_chart(fig, use_container_width=True)
 
-    # Por tipo
-    st.subheader("Por tipo de servicio")
-    por_tipo = df["tipo"].fillna("SIN TIPO").value_counts().reset_index()
-    por_tipo.columns = ["tipo", "cantidad"]
-    fig = px.pie(por_tipo, names="tipo", values="cantidad", hole=0.4)
-    fig.update_layout(margin=dict(l=10, r=10, t=10, b=10), height=340,
-                      legend=dict(orientation="h", y=-0.15))
-    st.plotly_chart(fig, use_container_width=True)
-
-    # Por sector e inspector lado a lado en PC, apilados en celular
     c1, c2 = st.columns(2)
     with c1:
+        st.subheader("Por tipo")
+        por_tipo = df["tipo"].fillna("SIN TIPO").value_counts().reset_index()
+        por_tipo.columns = ["tipo", "cantidad"]
+        fig = px.pie(por_tipo, names="tipo", values="cantidad", hole=0.4)
+        fig.update_layout(template="plotly_dark", margin=dict(l=10,r=10,t=10,b=10), height=340,
+                          legend=dict(orientation="h", y=-0.15))
+        st.plotly_chart(fig, use_container_width=True)
+    with c2:
         st.subheader("Por sector")
         por_sec = df["sector"].fillna("SIN SECTOR").value_counts().reset_index()
         por_sec.columns = ["sector", "cantidad"]
-        fig = px.bar(por_sec, x="sector", y="cantidad", text="cantidad",
-                     color="sector", color_discrete_sequence=px.colors.qualitative.Set2)
-        fig.update_layout(margin=dict(l=10, r=10, t=20, b=10), height=300, showlegend=False)
+        fig = px.bar(por_sec, x="sector", y="cantidad", text="cantidad", color="sector",
+                     color_discrete_sequence=px.colors.qualitative.Set2)
+        fig.update_layout(template="plotly_dark", margin=dict(l=10,r=10,t=20,b=10), height=340, showlegend=False)
         st.plotly_chart(fig, use_container_width=True)
 
-    with c2:
-        st.subheader("Top inspectores")
-        por_insp = df["asignado_a"].fillna("SIN ASIGNAR").value_counts().head(8).reset_index()
-        por_insp.columns = ["inspector", "cantidad"]
-        fig = px.bar(por_insp, x="cantidad", y="inspector", orientation="h", text="cantidad",
-                     color_discrete_sequence=["#198754"])
-        fig.update_layout(margin=dict(l=10, r=10, t=20, b=10), height=300,
-                          yaxis={"categoryorder": "total ascending"})
-        st.plotly_chart(fig, use_container_width=True)
+    st.subheader("Top inspectores")
+    por_insp = df["asignado_a"].fillna("SIN ASIGNAR").value_counts().head(10).reset_index()
+    por_insp.columns = ["inspector", "cantidad"]
+    fig = px.bar(por_insp, x="cantidad", y="inspector", orientation="h", text="cantidad",
+                 color_discrete_sequence=["#3fb950"])
+    fig.update_layout(template="plotly_dark", margin=dict(l=10,r=10,t=20,b=10), height=320,
+                      yaxis={"categoryorder": "total ascending"})
+    st.plotly_chart(fig, use_container_width=True)
 
-    with st.expander("Ver tabla de datos del rango"):
-        st.dataframe(
-            df[["cuenta", "tipo", "sector", "asignado_a", "fecha_asignacion",
-                "fecha_ejecucion", "estado", "observaciones"]].head(500),
-            use_container_width=True, height=350
-        )
+    with st.expander("Ver tabla del período"):
+        show = df[["cuenta","tipo","sector","asignado_a","fecha_asignacion","fecha_ejecucion","estado","observaciones"]].copy()
+        try:
+            st.dataframe(show.style.map(color_estado, subset=["estado"]), use_container_width=True, height=350)
+        except Exception:
+            st.dataframe(show, use_container_width=True, height=350)
 
-# ───────────────────────── Nuevo Trámite ─────────────────────────
+# ── Trámites Abiertos ──
+def page_abiertos():
+    st.header("📂 Trámites Abiertos")
+    st.caption("Marca el check de uno o varios y finalízalos.")
 
-def page_nuevo():
-    st.header("➕ Nuevo Trámite")
-
-    cuenta = st.text_input("Cuenta *", placeholder="Ej: 53392")
-    tipo = st.selectbox("Tipo de servicio *", TIPOS)
-    sector = st.selectbox("Sector", [""] + SECTORES)
-
-    referencia = st.text_input("Referencia", placeholder="OT / Zimbra / TE-xxxx")
-    asignados = get_asignados()
-    asignado_sel = st.selectbox("Asignado a *", [""] + asignados + ["OTRO..."])
-    asignado = st.text_input("Nombre del inspector") if asignado_sel == "OTRO..." else asignado_sel
-
-    c1, c2 = st.columns(2)
+    c1, c2, c3 = st.columns(3)
     with c1:
-        fecha_asig = st.date_input("Fecha asignación *", value=date.today())
+        f_cuenta = st.text_input("Filtrar por cuenta", key="ab_cuenta", placeholder="Escribe número...")
     with c2:
-        fecha_ejec = st.date_input("Fecha ejecución", value=None)
-
-    estado = st.selectbox("Estado", ESTADOS, index=0)
-    valor = st.number_input("Valor ($)", min_value=0.0, step=0.01, value=0.0)
-    observaciones = st.text_area("Observaciones")
-
-    if st.button("💾 Guardar trámite", type="primary"):
-        if not cuenta or not tipo or not asignado:
-            st.error("Cuenta, Tipo y Asignado a son obligatorios.")
-            return
-
-        cuenta = re.sub(r"\s+", "", cuenta.strip())
-
-        # Alerta historial
-        prev = query_df("SELECT * FROM tramites WHERE cuenta = ? ORDER BY fecha_asignacion DESC", [cuenta])
-        if not prev.empty:
-            st.warning(f"⚠️ La cuenta **{cuenta}** ya tiene **{len(prev)}** trámite(s).")
-            with st.expander("Ver historial", expanded=True):
-                st.dataframe(
-                    prev[["tipo", "asignado_a", "fecha_asignacion", "fecha_ejecucion", "estado", "observaciones"]],
-                    use_container_width=True
-                )
-            if not prev[prev["estado"].isin(["EN TRAMITE", "PENDIENTE"])].empty:
-                st.error("⛔ Tiene trámites aún abiertos.")
-
-        if fecha_ejec:
-            estado = "EJECUTADO"
-
-        mes, semana = get_mes_semana(fecha_asig)
-        execute("""
-            INSERT INTO tramites (
-                mes, semana, cuenta, tipo, sector, referencia, asignado_a,
-                fecha_asignacion, fecha_ejecucion, estado, observaciones, valor
-            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
-        """, (
-            mes, semana, cuenta, tipo, sector or None, referencia or None,
-            asignado.upper(), fecha_asig.isoformat(),
-            fecha_ejec.isoformat() if fecha_ejec else None,
-            estado, observaciones or None, valor if valor > 0 else None
-        ))
-        st.success(f"✅ Cuenta **{cuenta}** guardada ({estado}).")
-        st.balloons()
-
-# ───────────────────────── Carga Masiva ─────────────────────────
-
-def page_masiva():
-    st.header("📥 Carga Masiva")
-    st.caption("Ideal para asignar muchas cuentas del mismo tipo a un inspector.")
-
-    tipo = st.selectbox("Tipo de servicio *", TIPOS, key="m_tipo")
-    sector = st.selectbox("Sector (opcional)", [""] + SECTORES, key="m_sector")
-    referencia = st.text_input("Referencia común", key="m_ref")
-
-    asignados = get_asignados()
-    asignado_sel = st.selectbox("Asignado a *", [""] + asignados + ["OTRO..."], key="m_asig")
-    asignado = st.text_input("Nombre del inspector", key="m_insp") if asignado_sel == "OTRO..." else asignado_sel
-
-    fecha_asig = st.date_input("Fecha de asignación *", value=date.today(), key="m_fasig")
-    cuentas_txt = st.text_area(
-        "Cuentas (una por línea o separadas por coma)",
-        height=180,
-        placeholder="53392\n31332\n10206\n..."
-    )
-    observaciones = st.text_area("Observaciones (para todas)", key="m_obs")
-
-    if st.button("🚀 Cargar todas", type="primary"):
-        if not tipo or not asignado or not cuentas_txt.strip():
-            st.error("Tipo, Asignado a y la lista de cuentas son obligatorios.")
-            return
-
-        raw = re.split(r"[\n,;]+", cuentas_txt)
-        cuentas = list(dict.fromkeys([re.sub(r"\s+", "", c.strip()) for c in raw if c.strip()]))
-
-        if not cuentas:
-            st.error("No se detectaron cuentas válidas.")
-            return
-
-        mes, semana = get_mes_semana(fecha_asig)
-        asignado_up = asignado.upper()
-        alertas = []
-
-        for cuenta in cuentas:
-            prev = query_df("SELECT id FROM tramites WHERE cuenta = ?", [cuenta])
-            if not prev.empty:
-                alertas.append(cuenta)
-            execute("""
-                INSERT INTO tramites (
-                    mes, semana, cuenta, tipo, sector, referencia, asignado_a,
-                    fecha_asignacion, fecha_ejecucion, estado, observaciones
-                ) VALUES (?,?,?,?,?,?,?,?,?,?,?)
-            """, (
-                mes, semana, cuenta, tipo, sector or None, referencia or None,
-                asignado_up, fecha_asig.isoformat(), None, "EN TRAMITE",
-                observaciones or None
-            ))
-
-        st.success(f"✅ Se cargaron **{len(cuentas)}** trámites → **{asignado_up}**")
-        if alertas:
-            with st.expander(f"⚠️ {len(alertas)} cuentas ya existían"):
-                st.write(", ".join(alertas))
-
-# ───────────────────────── Marcar Ejecutado ─────────────────────────
-
-def page_actualizar():
-    st.header("✅ Marcar como Ejecutado")
-
-    f_cuenta = st.text_input("Filtrar por cuenta", key="act_cuenta")
-    f_asignado = st.selectbox("Inspector", ["Todos"] + get_asignados(), key="act_asig")
-    f_tipo = st.selectbox("Tipo", ["Todos"] + TIPOS, key="act_tipo")
+        f_asignado = st.selectbox("Inspector", ["Todos"] + get_asignados(), key="ab_asig")
+    with c3:
+        f_tipo = st.selectbox("Tipo", ["Todos"] + TIPOS, key="ab_tipo")
 
     where = ["estado IN ('EN TRAMITE', 'PENDIENTE')"]
     params = []
@@ -322,96 +271,216 @@ def page_actualizar():
     df = query_df(f"""
         SELECT id, cuenta, tipo, sector, asignado_a, fecha_asignacion, estado, observaciones
         FROM tramites WHERE {" AND ".join(where)}
-        ORDER BY fecha_asignacion DESC LIMIT 150
+        ORDER BY fecha_asignacion DESC LIMIT 300
     """, params)
 
     if df.empty:
-        st.info("No hay trámites abiertos con esos filtros.")
+        st.success("No hay trámites abiertos con esos filtros.")
         return
 
-    st.write(f"**{len(df)}** abiertos")
-    st.dataframe(df, use_container_width=True, height=280)
+    st.write(f"**{len(df)}** trámites abiertos")
 
-    ids_sel = st.multiselect(
-        "Seleccione los IDs a ejecutar",
-        options=df["id"].tolist(),
-        format_func=lambda x: f"#{x} · {df.loc[df['id']==x,'cuenta'].values[0]} · {df.loc[df['id']==x,'tipo'].values[0]}"
+    df_sel = df.copy()
+    df_sel.insert(0, "Seleccionar", False)
+
+    edited = st.data_editor(
+        df_sel,
+        column_config={
+            "Seleccionar": st.column_config.CheckboxColumn("✓", default=False),
+            "id": st.column_config.NumberColumn("ID", disabled=True),
+            "cuenta": st.column_config.TextColumn("Cuenta", disabled=True),
+            "tipo": st.column_config.TextColumn("Tipo", disabled=True),
+            "sector": st.column_config.TextColumn("Sector", disabled=True),
+            "asignado_a": st.column_config.TextColumn("Inspector", disabled=True),
+            "fecha_asignacion": st.column_config.TextColumn("Asignación", disabled=True),
+            "estado": st.column_config.TextColumn("Estado", disabled=True),
+            "observaciones": st.column_config.TextColumn("Observaciones", disabled=True),
+        },
+        hide_index=True,
+        use_container_width=True,
+        height=380,
+        key="editor_abiertos",
     )
-    fecha_ejec = st.date_input("Fecha de ejecución", value=date.today(), key="act_fejec")
-    obs_extra = st.text_input("Observación adicional (opcional)")
 
-    if st.button("✅ Marcar como EJECUTADO", type="primary"):
-        if not ids_sel:
-            st.warning("Seleccione al menos uno.")
-            return
-        for tid in ids_sel:
-            obs_actual = df.loc[df["id"] == tid, "observaciones"].values[0] or ""
+    seleccionados = edited[edited["Seleccionar"] == True]["id"].tolist()
+
+    st.divider()
+    c1, c2 = st.columns(2)
+    with c1:
+        fecha_ejec = st.date_input("Fecha de ejecución", value=date.today(), key="ab_fejec")
+    with c2:
+        obs_extra = st.text_input("Observación adicional (opcional)", key="ab_obs")
+
+    if st.button(f"✅ Marcar {len(seleccionados)} seleccionados como EJECUTADO", type="primary",
+                 disabled=len(seleccionados) == 0):
+        for tid in seleccionados:
+            row = df[df["id"] == tid].iloc[0]
+            obs_actual = row["observaciones"] or ""
             nueva_obs = (obs_actual + " | " + obs_extra).strip(" |") if obs_extra else obs_actual
             execute("""
                 UPDATE tramites
                 SET fecha_ejecucion=?, estado='EJECUTADO',
                     observaciones=?, updated_at=CURRENT_TIMESTAMP
                 WHERE id=?
-            """, (fecha_ejec.isoformat(), nueva_obs or None, tid))
-        st.success(f"✅ {len(ids_sel)} trámite(s) ejecutados.")
+            """, (fecha_ejec.isoformat(), nueva_obs or None, int(tid)))
+        st.success(f"✅ {len(seleccionados)} trámite(s) marcados como EJECUTADO.")
         st.rerun()
 
-# ───────────────────────── Consulta por Cuenta ─────────────────────────
+# ── Nuevo Trámite ──
+def page_nuevo():
+    st.header("➕ Nuevo Trámite")
 
+    cuenta = st.text_input("Cuenta *", placeholder="Ej: 53392", key="n_cuenta")
+    if cuenta and len(cuenta.strip()) >= 3:
+        prev_preview = query_df(
+            "SELECT tipo, estado, fecha_asignacion, asignado_a FROM tramites WHERE cuenta LIKE ? ORDER BY fecha_asignacion DESC LIMIT 5",
+            [f"%{cuenta.strip()}%"]
+        )
+        if not prev_preview.empty:
+            st.info(f"Trámites recientes relacionados ({len(prev_preview)}):")
+            st.dataframe(prev_preview, use_container_width=True, hide_index=True)
+
+    tipo = st.selectbox("Tipo de servicio *", TIPOS)
+    sector = st.selectbox("Sector", [""] + SECTORES)
+    referencia = st.text_input("Referencia", placeholder="OT / Zimbra / TE-xxxx")
+
+    asignados = get_asignados()
+    asignado_sel = st.selectbox("Asignado a *", [""] + asignados + ["OTRO..."])
+    asignado = st.text_input("Nombre del inspector") if asignado_sel == "OTRO..." else asignado_sel
+
+    c1, c2 = st.columns(2)
+    with c1:
+        fecha_asig = st.date_input("Fecha asignación *", value=date.today())
+    with c2:
+        fecha_ejec = st.date_input("Fecha ejecución", value=None)
+
+    estado = st.selectbox("Estado", ESTADOS, index=0)
+    valor = st.number_input("Valor ($)", min_value=0.0, step=0.01, value=0.0)
+    observaciones = st.text_area("Observaciones")
+
+    col_btn1, col_btn2 = st.columns(2)
+    with col_btn1:
+        guardar = st.button("💾 Guardar trámite", type="primary", use_container_width=True)
+    with col_btn2:
+        duplicar = st.button("📋 Guardar y duplicar", use_container_width=True)
+
+    if guardar or duplicar:
+        if not cuenta or not tipo or not asignado:
+            st.error("Cuenta, Tipo y Asignado a son obligatorios.")
+            return
+        cuenta_clean = re.sub(r"\s+", "", cuenta.strip())
+        prev = query_df("SELECT * FROM tramites WHERE cuenta = ? ORDER BY fecha_asignacion DESC", [cuenta_clean])
+        if not prev.empty:
+            st.warning(f"⚠️ La cuenta **{cuenta_clean}** ya tiene **{len(prev)}** trámite(s).")
+            with st.expander("Ver historial", expanded=True):
+                st.dataframe(prev[["tipo","asignado_a","fecha_asignacion","fecha_ejecucion","estado","observaciones"]],
+                             use_container_width=True)
+        if fecha_ejec:
+            estado = "EJECUTADO"
+        mes, semana = get_mes_semana(fecha_asig)
+        execute("""
+            INSERT INTO tramites (
+                mes, semana, cuenta, tipo, sector, referencia, asignado_a,
+                fecha_asignacion, fecha_ejecucion, estado, observaciones, valor
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+        """, (
+            mes, semana, cuenta_clean, tipo, sector or None, referencia or None,
+            asignado.upper(), fecha_asig.isoformat(),
+            fecha_ejec.isoformat() if fecha_ejec else None,
+            estado, observaciones or None, valor if valor > 0 else None
+        ))
+        st.success(f"✅ Cuenta **{cuenta_clean}** guardada ({estado}).")
+        if not duplicar:
+            st.balloons()
+
+# ── Carga Masiva ──
+def page_masiva():
+    st.header("📥 Carga Masiva")
+    st.caption("Pega muchas cuentas del mismo tipo para un inspector.")
+    tipo = st.selectbox("Tipo de servicio *", TIPOS, key="m_tipo")
+    sector = st.selectbox("Sector (opcional)", [""] + SECTORES, key="m_sector")
+    referencia = st.text_input("Referencia común", key="m_ref")
+    asignados = get_asignados()
+    asignado_sel = st.selectbox("Asignado a *", [""] + asignados + ["OTRO..."], key="m_asig")
+    asignado = st.text_input("Nombre del inspector", key="m_insp") if asignado_sel == "OTRO..." else asignado_sel
+    fecha_asig = st.date_input("Fecha de asignación *", value=date.today(), key="m_fasig")
+    cuentas_txt = st.text_area("Cuentas (una por línea o separadas por coma)", height=180,
+                               placeholder="53392\n31332\n10206\n...")
+    observaciones = st.text_area("Observaciones (para todas)", key="m_obs")
+    if st.button("🚀 Cargar todas", type="primary"):
+        if not tipo or not asignado or not cuentas_txt.strip():
+            st.error("Tipo, Asignado a y la lista de cuentas son obligatorios.")
+            return
+        raw = re.split(r"[\n,;]+", cuentas_txt)
+        cuentas = list(dict.fromkeys([re.sub(r"\s+", "", c.strip()) for c in raw if c.strip()]))
+        if not cuentas:
+            st.error("No se detectaron cuentas válidas.")
+            return
+        mes, semana = get_mes_semana(fecha_asig)
+        asignado_up = asignado.upper()
+        alertas = []
+        for cuenta in cuentas:
+            if not query_df("SELECT id FROM tramites WHERE cuenta = ?", [cuenta]).empty:
+                alertas.append(cuenta)
+            execute("""
+                INSERT INTO tramites (
+                    mes, semana, cuenta, tipo, sector, referencia, asignado_a,
+                    fecha_asignacion, fecha_ejecucion, estado, observaciones
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?)
+            """, (mes, semana, cuenta, tipo, sector or None, referencia or None,
+                  asignado_up, fecha_asig.isoformat(), None, "EN TRAMITE", observaciones or None))
+        st.success(f"✅ Se cargaron **{len(cuentas)}** trámites → **{asignado_up}**")
+        if alertas:
+            with st.expander(f"⚠️ {len(alertas)} cuentas ya existían"):
+                st.write(", ".join(alertas))
+
+# ── Consulta ──
 def page_consulta():
     st.header("🔍 Consulta por Cuenta")
-
-    cuenta = st.text_input("Número de cuenta", placeholder="Ej: 53392", key="q_cuenta")
-    if not cuenta:
-        st.info("Escribe el número de cuenta para ver su historial.")
+    cuenta = st.text_input("Número de cuenta", placeholder="Escribe y busca...", key="q_cuenta")
+    if not cuenta or len(cuenta.strip()) < 2:
+        st.info("Escribe al menos 2 dígitos para buscar.")
         return
-
-    cuenta = re.sub(r"\s+", "", cuenta.strip())
+    cuenta_q = re.sub(r"\s+", "", cuenta.strip())
     df = query_df("""
         SELECT id, tipo, sector, referencia, asignado_a,
                fecha_asignacion, fecha_ejecucion, estado, observaciones, valor
-        FROM tramites WHERE cuenta = ?
+        FROM tramites WHERE cuenta LIKE ?
         ORDER BY fecha_asignacion DESC, id DESC
-    """, [cuenta])
-
+    """, [f"%{cuenta_q}%"])
     if df.empty:
-        st.warning(f"No hay trámites para la cuenta **{cuenta}**.")
+        st.warning(f"No hay trámites para **{cuenta_q}**.")
         return
-
-    st.success(f"Cuenta **{cuenta}** · {len(df)} registro(s)")
-
+    st.success(f"**{len(df)}** registro(s) encontrados")
     c1, c2, c3 = st.columns(3)
     c1.metric("Total", len(df))
     c2.metric("Ejecutados", len(df[df["estado"] == "EJECUTADO"]))
     c3.metric("Abiertos", len(df[df["estado"].isin(["EN TRAMITE", "PENDIENTE"])]))
-
-    st.dataframe(df, use_container_width=True, height=320)
-
+    try:
+        st.dataframe(df.style.map(color_estado, subset=["estado"]), use_container_width=True, height=320)
+    except Exception:
+        st.dataframe(df, use_container_width=True, height=320)
     st.subheader("Línea de tiempo")
     for _, r in df.iterrows():
-        icon = "✅" if r["estado"] == "EJECUTADO" else "🔄"
+        icon = "✅" if r["estado"] == "EJECUTADO" else ("🔴" if r["estado"] == "PENDIENTE" else "🟡")
         st.markdown(
             f"{icon} **{r['fecha_asignacion']}** — {r['tipo']} ({r['estado']})  \n"
             f"&nbsp;&nbsp;&nbsp;&nbsp;{r['asignado_a'] or 'Sin asignar'}  \n"
             f"&nbsp;&nbsp;&nbsp;&nbsp;_{r['observaciones'] or 'Sin observaciones'}_"
         )
 
-# ───────────────────────── Listado ─────────────────────────
-
+# ── Listado ──
 def page_listado():
     st.header("📋 Listado / Filtros")
-
     c1, c2 = st.columns(2)
     with c1:
         f_desde = st.date_input("Desde", value=date(2025, 9, 1), key="l_desde")
     with c2:
         f_hasta = st.date_input("Hasta", value=date.today(), key="l_hasta")
-
     f_estado = st.multiselect("Estado", ESTADOS, key="l_est")
     f_tipo = st.multiselect("Tipo", TIPOS, key="l_tipo")
     f_sector = st.multiselect("Sector", SECTORES, key="l_sec")
     f_asig = st.multiselect("Inspector", get_asignados(), key="l_asig")
-
     where = ["fecha_asignacion BETWEEN ? AND ?"]
     params = [f_desde.isoformat(), f_hasta.isoformat()]
     if f_estado:
@@ -426,60 +495,53 @@ def page_listado():
     if f_asig:
         where.append(f"asignado_a IN ({','.join('?'*len(f_asig))})")
         params.extend(f_asig)
-
     df = query_df(f"""
         SELECT id, cuenta, tipo, sector, asignado_a,
                fecha_asignacion, fecha_ejecucion, estado, observaciones, valor
         FROM tramites WHERE {" AND ".join(where)}
         ORDER BY fecha_asignacion DESC LIMIT 2000
     """, params)
-
     st.write(f"**{len(df)}** registros")
-    st.dataframe(df, use_container_width=True, height=420)
-
     if not df.empty:
+        try:
+            st.dataframe(df.style.map(color_estado, subset=["estado"]), use_container_width=True, height=420)
+        except Exception:
+            st.dataframe(df, use_container_width=True, height=420)
         csv = df.to_csv(index=False).encode("utf-8-sig")
         st.download_button("⬇️ Descargar CSV", csv, "tramites.csv", "text/csv")
 
-# ───────────────────────── Main ─────────────────────────
-
+# ── Main ──
 def main():
     if not DB_PATH.exists():
-        st.error("Base de datos no encontrada. Ejecuta primero: `python import_data.py`")
+        st.error("Base de datos no encontrada.")
         st.stop()
-
+    check_login()
     st.sidebar.title("💧 Trámites EMAPA")
-    st.sidebar.caption("Reportes y seguimiento")
-
+    st.sidebar.caption(f"Usuario: {USER_OK}")
+    if st.sidebar.button("Cerrar sesión"):
+        st.session_state.logged_in = False
+        st.rerun()
     menu = st.sidebar.radio(
         "Menú",
-        [
-            "📊 Dashboard",
-            "🔍 Consulta Cuenta",
-            "➕ Nuevo Trámite",
-            "📥 Carga Masiva",
-            "✅ Marcar Ejecutado",
-            "📋 Listado",
-        ],
+        ["📊 Dashboard", "📂 Trámites Abiertos", "🔍 Consulta Cuenta",
+         "➕ Nuevo Trámite", "📥 Carga Masiva", "📋 Listado"],
         label_visibility="collapsed",
     )
-
     st.sidebar.divider()
     total = query_df("SELECT COUNT(*) as n FROM tramites").iloc[0]["n"]
     abiertos = query_df("SELECT COUNT(*) as n FROM tramites WHERE estado IN ('EN TRAMITE','PENDIENTE')").iloc[0]["n"]
     st.sidebar.metric("Total", f"{total:,}")
     st.sidebar.metric("Abiertos", f"{abiertos:,}")
-
     if menu == "📊 Dashboard":
         page_dashboard()
+    elif menu == "📂 Trámites Abiertos":
+        page_abiertos()
     elif menu == "🔍 Consulta Cuenta":
         page_consulta()
     elif menu == "➕ Nuevo Trámite":
         page_nuevo()
     elif menu == "📥 Carga Masiva":
         page_masiva()
-    elif menu == "✅ Marcar Ejecutado":
-        page_actualizar()
     elif menu == "📋 Listado":
         page_listado()
 
