@@ -399,12 +399,16 @@ def page_abiertos():
                  disabled=n == 0):
         for tid in seleccionados:
             row = df[df["id"] == tid].iloc[0]
-            obs_actual = (row["observaciones"] or "").strip()
-            if obs_extra and obs_extra.strip():
-                if obs_actual:
-                    nueva_obs = obs_actual + " | " + obs_extra.strip()
-                else:
-                    nueva_obs = obs_extra.strip()
+            val = row["observaciones"]
+            if val is None or (isinstance(val, float) and pd.isna(val)):
+                obs_actual = ""
+            else:
+                obs_actual = str(val).strip()
+                if obs_actual.lower() in ("none", "nan"):
+                    obs_actual = ""
+            extra = (obs_extra or "").strip()
+            if extra:
+                nueva_obs = (obs_actual + " | " + extra).strip(" |") if obs_actual else extra
             else:
                 nueva_obs = obs_actual or None
             execute("""
