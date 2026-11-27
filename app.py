@@ -1,7 +1,6 @@
 """
 Sistema de Seguimiento de Trámites - EP-EMAPA
-Versión mejorada: login, tema oscuro, trámites abiertos con checks,
-filtros, colores por estado, resumen del día y PDF.
+Login + roles (admin / invitado) + tema oscuro legible.
 """
 import streamlit as st
 import sqlite3
@@ -19,28 +18,79 @@ st.set_page_config(
 )
 
 DB_PATH = Path(__file__).parent / "tramites.db"
-USER_OK = "RCAMPANA"
-PASS_OK = "BATTOUCH"
 
-# ── Tema oscuro ──
+# Credenciales
+USERS = {
+    "RCAMPANA": {"password": "BATTOUCH", "role": "admin"},
+    "INVITADO": {"password": "INVITADO", "role": "guest"},
+}
+
+# ── Tema oscuro con buen contraste ──
 st.markdown("""
 <style>
-    .stApp { background-color: #0e1117; color: #fafafa; }
-    section[data-testid="stSidebar"] { background-color: #1a1d24; }
-    section[data-testid="stSidebar"] * { color: #e0e0e0 !important; }
+    .stApp { background-color: #0e1117; color: #e6edf3; }
+    section[data-testid="stSidebar"] {
+        background-color: #161b22;
+        border-right: 1px solid #30363d;
+    }
+    section[data-testid="stSidebar"] * { color: #e6edf3 !important; }
+    section[data-testid="stSidebar"] .stRadio label {
+        font-size: 1.05rem; padding: 0.45rem 0;
+    }
+    /* Botones */
     .stButton > button {
         width: 100%; min-height: 2.8rem; font-size: 1.05rem;
-        border-radius: 8px; background-color: #1f6feb; color: white; border: none;
+        border-radius: 8px; background-color: #238636; color: #ffffff !important;
+        border: 1px solid #2ea043; font-weight: 600;
     }
-    .stButton > button:hover { background-color: #388bfd; color: white; }
-    .stTextInput input, .stSelectbox div[data-baseweb], .stDateInput input, .stNumberInput input {
-        background-color: #21262d !important; color: #f0f0f0 !important;
-        border: 1px solid #30363d !important;
+    .stButton > button:hover {
+        background-color: #2ea043; color: #ffffff !important;
     }
+    /* Inputs y text areas bien visibles */
+    .stTextInput input, .stNumberInput input, .stDateInput input,
+    .stTextArea textarea, div[data-baseweb="select"] > div {
+        background-color: #21262d !important;
+        color: #f0f6fc !important;
+        border: 1px solid #484f58 !important;
+        border-radius: 6px !important;
+    }
+    .stTextArea textarea {
+        min-height: 150px !important;
+        font-size: 1rem !important;
+        line-height: 1.5 !important;
+    }
+    /* Labels de formularios */
+    label, .stSelectbox label, .stTextInput label, .stTextArea label,
+    .stDateInput label, .stNumberInput label, .stMultiSelect label {
+        color: #c9d1d9 !important;
+        font-weight: 500 !important;
+    }
+    /* Títulos */
+    h1, h2, h3, h4 { color: #f0f6fc !important; }
+    p, span, div { color: #c9d1d9; }
+    /* Métricas */
     [data-testid="stMetricValue"] { font-size: 1.5rem; color: #58a6ff !important; }
     [data-testid="stMetricLabel"] { color: #8b949e !important; }
-    h1, h2, h3 { color: #f0f6fc !important; }
-    section[data-testid="stSidebar"] .stRadio label { font-size: 1.05rem; padding: 0.4rem 0; }
+    /* Código / resumen */
+    code, pre, .stCode {
+        background-color: #161b22 !important;
+        color: #e6edf3 !important;
+        border: 1px solid #30363d;
+    }
+    /* Dataframes */
+    .stDataFrame { border: 1px solid #30363d; }
+    /* Expander */
+    .streamlit-expanderHeader {
+        background-color: #21262d !important;
+        color: #f0f6fc !important;
+    }
+    /* Info / warning boxes */
+    .stAlert { color: #e6edf3 !important; }
+    /* Placeholder más visible */
+    input::placeholder, textarea::placeholder {
+        color: #8b949e !important;
+        opacity: 1 !important;
+    }
 </style>
 """, unsafe_allow_html=True)
 
@@ -87,8 +137,12 @@ def color_estado(val):
 def check_login():
     if "logged_in" not in st.session_state:
         st.session_state.logged_in = False
+        st.session_state.role = None
+        st.session_state.username = None
+
     if st.session_state.logged_in:
         return True
+
     st.markdown("## 💧 Seguimiento de Trámites — EP-EMAPA")
     st.markdown("### Iniciar sesión")
     with st.form("login_form"):
@@ -96,11 +150,15 @@ def check_login():
         pwd = st.text_input("Contraseña", type="password")
         ok = st.form_submit_button("Entrar", type="primary")
         if ok:
-            if user.strip().upper() == USER_OK and pwd == PASS_OK:
+            u = user.strip().upper()
+            if u in USERS and USERS[u]["password"] == pwd:
                 st.session_state.logged_in = True
+                st.session_state.role = USERS[u]["role"]
+                st.session_state.username = u
                 st.rerun()
             else:
                 st.error("Usuario o contraseña incorrectos")
+    st.caption("Usuarios: RCAMPANA (completo) · INVITADO (solo lectura)")
     st.stop()
 
 def generar_pdf_resumen(texto, titulo="Resumen de Trámites"):
@@ -120,18 +178,25 @@ def generar_pdf_resumen(texto, titulo="Resumen de Trámites"):
     except Exception:
         return texto.encode("utf-8")
 
-# ── Dashboard ──
-def page_dashboard():
+# ── Dashboard (accesible para todos) ──
+def page_dashboard(guest=False):
     st.header("📊 Dashboard")
-    with st.expander("📅 Filtros", expanded=True):
-        c1, c2, c3 = st.columns(3)
+    if guest:
+        st.info("Modo invitado: solo consulta de reportes.")
+
+    with st.expander("📅 Filtros de fecha", expanded=True):
+        c1, c2 = st.columns(2)
         with c1:
             fecha_desde = st.date_input("Desde", value=date(2025, 9, 1), key="dash_desde")
         with c2:
             fecha_hasta = st.date_input("Hasta", value=date.today(), key="dash_hasta")
-        with c3:
+        # Solo admin puede filtrar por inspector y tipo
+        if not guest:
             filtro_insp = st.selectbox("Inspector", ["Todos"] + get_asignados(), key="dash_insp")
-        filtro_tipo = st.multiselect("Tipo de servicio", TIPOS, default=[], key="dash_tipo")
+            filtro_tipo = st.multiselect("Tipo de servicio", TIPOS, default=[], key="dash_tipo")
+        else:
+            filtro_insp = "Todos"
+            filtro_tipo = []
 
     where = ["fecha_asignacion BETWEEN ? AND ?"]
     params = [fecha_desde.isoformat(), fecha_hasta.isoformat()]
@@ -191,14 +256,15 @@ def page_dashboard():
 
     st.code(resumen, language=None)
 
-    pdf_bytes = generar_pdf_resumen(resumen, "Resumen de Tramites - EP-EMAPA")
-    st.download_button(
-        "📄 Descargar resumen en PDF",
-        data=pdf_bytes,
-        file_name=f"resumen_tramites_{hoy.isoformat()}.pdf",
-        mime="application/pdf",
-        use_container_width=True,
-    )
+    if not guest:
+        pdf_bytes = generar_pdf_resumen(resumen, "Resumen de Tramites - EP-EMAPA")
+        st.download_button(
+            "📄 Descargar resumen en PDF",
+            data=pdf_bytes,
+            file_name=f"resumen_tramites_{hoy.isoformat()}.pdf",
+            mime="application/pdf",
+            use_container_width=True,
+        )
 
     st.divider()
     st.subheader("Actividades por mes")
@@ -206,7 +272,9 @@ def page_dashboard():
     por_mes = df.groupby("mes_ord").size().reset_index(name="cantidad")
     fig = px.bar(por_mes, x="mes_ord", y="cantidad", text="cantidad", color_discrete_sequence=["#58a6ff"])
     fig.update_layout(template="plotly_dark", margin=dict(l=10,r=10,t=30,b=10), height=320,
-                      xaxis_title=None, yaxis_title=None, showlegend=False)
+                      xaxis_title=None, yaxis_title=None, showlegend=False,
+                      paper_bgcolor="#0e1117", plot_bgcolor="#0e1117",
+                      font_color="#e6edf3")
     st.plotly_chart(fig, use_container_width=True)
 
     c1, c2 = st.columns(2)
@@ -216,7 +284,8 @@ def page_dashboard():
         por_tipo.columns = ["tipo", "cantidad"]
         fig = px.pie(por_tipo, names="tipo", values="cantidad", hole=0.4)
         fig.update_layout(template="plotly_dark", margin=dict(l=10,r=10,t=10,b=10), height=340,
-                          legend=dict(orientation="h", y=-0.15))
+                          legend=dict(orientation="h", y=-0.15),
+                          paper_bgcolor="#0e1117", plot_bgcolor="#0e1117", font_color="#e6edf3")
         st.plotly_chart(fig, use_container_width=True)
     with c2:
         st.subheader("Por sector")
@@ -224,7 +293,8 @@ def page_dashboard():
         por_sec.columns = ["sector", "cantidad"]
         fig = px.bar(por_sec, x="sector", y="cantidad", text="cantidad", color="sector",
                      color_discrete_sequence=px.colors.qualitative.Set2)
-        fig.update_layout(template="plotly_dark", margin=dict(l=10,r=10,t=20,b=10), height=340, showlegend=False)
+        fig.update_layout(template="plotly_dark", margin=dict(l=10,r=10,t=20,b=10), height=340, showlegend=False,
+                          paper_bgcolor="#0e1117", plot_bgcolor="#0e1117", font_color="#e6edf3")
         st.plotly_chart(fig, use_container_width=True)
 
     st.subheader("Top inspectores")
@@ -233,15 +303,17 @@ def page_dashboard():
     fig = px.bar(por_insp, x="cantidad", y="inspector", orientation="h", text="cantidad",
                  color_discrete_sequence=["#3fb950"])
     fig.update_layout(template="plotly_dark", margin=dict(l=10,r=10,t=20,b=10), height=320,
-                      yaxis={"categoryorder": "total ascending"})
+                      yaxis={"categoryorder": "total ascending"},
+                      paper_bgcolor="#0e1117", plot_bgcolor="#0e1117", font_color="#e6edf3")
     st.plotly_chart(fig, use_container_width=True)
 
-    with st.expander("Ver tabla del período"):
-        show = df[["cuenta","tipo","sector","asignado_a","fecha_asignacion","fecha_ejecucion","estado","observaciones"]].copy()
-        try:
-            st.dataframe(show.style.map(color_estado, subset=["estado"]), use_container_width=True, height=350)
-        except Exception:
-            st.dataframe(show, use_container_width=True, height=350)
+    if not guest:
+        with st.expander("Ver tabla del período"):
+            show = df[["cuenta","tipo","sector","asignado_a","fecha_asignacion","fecha_ejecucion","estado","observaciones"]].copy()
+            try:
+                st.dataframe(show.style.map(color_estado, subset=["estado"]), use_container_width=True, height=350)
+            except Exception:
+                st.dataframe(show, use_container_width=True, height=350)
 
 # ── Trámites Abiertos ──
 def page_abiertos():
@@ -396,18 +468,30 @@ def page_nuevo():
 # ── Carga Masiva ──
 def page_masiva():
     st.header("📥 Carga Masiva")
-    st.caption("Pega muchas cuentas del mismo tipo para un inspector.")
+    st.markdown("Pega muchas cuentas del mismo tipo para un inspector.")
+    st.markdown("---")
+
     tipo = st.selectbox("Tipo de servicio *", TIPOS, key="m_tipo")
     sector = st.selectbox("Sector (opcional)", [""] + SECTORES, key="m_sector")
-    referencia = st.text_input("Referencia común", key="m_ref")
+    referencia = st.text_input("Referencia común", key="m_ref", placeholder="OT00000xxx / ZIMBRA...")
+
     asignados = get_asignados()
     asignado_sel = st.selectbox("Asignado a *", [""] + asignados + ["OTRO..."], key="m_asig")
     asignado = st.text_input("Nombre del inspector", key="m_insp") if asignado_sel == "OTRO..." else asignado_sel
+
     fecha_asig = st.date_input("Fecha de asignación *", value=date.today(), key="m_fasig")
-    cuentas_txt = st.text_area("Cuentas (una por línea o separadas por coma)", height=180,
-                               placeholder="53392\n31332\n10206\n...")
-    observaciones = st.text_area("Observaciones (para todas)", key="m_obs")
-    if st.button("🚀 Cargar todas", type="primary"):
+
+    st.markdown("**Lista de cuentas** (una por línea o separadas por coma)")
+    cuentas_txt = st.text_area(
+        "Cuentas",
+        height=200,
+        placeholder="53392\n31332\n10206\n76895\n...",
+        key="m_cuentas",
+        label_visibility="collapsed",
+    )
+    observaciones = st.text_area("Observaciones (se aplican a todas)", key="m_obs", height=80)
+
+    if st.button("🚀 Cargar todas las cuentas", type="primary"):
         if not tipo or not asignado or not cuentas_txt.strip():
             st.error("Tipo, Asignado a y la lista de cuentas son obligatorios.")
             return
@@ -515,25 +599,42 @@ def main():
     if not DB_PATH.exists():
         st.error("Base de datos no encontrada.")
         st.stop()
+
     check_login()
+
+    role = st.session_state.get("role", "admin")
+    username = st.session_state.get("username", "")
+
     st.sidebar.title("💧 Trámites EMAPA")
-    st.sidebar.caption(f"Usuario: {USER_OK}")
+    st.sidebar.caption(f"Usuario: **{username}**" + (" (solo lectura)" if role == "guest" else ""))
+
     if st.sidebar.button("Cerrar sesión"):
         st.session_state.logged_in = False
+        st.session_state.role = None
+        st.session_state.username = None
         st.rerun()
-    menu = st.sidebar.radio(
-        "Menú",
-        ["📊 Dashboard", "📂 Trámites Abiertos", "🔍 Consulta Cuenta",
-         "➕ Nuevo Trámite", "📥 Carga Masiva", "📋 Listado"],
-        label_visibility="collapsed",
-    )
+
+    if role == "guest":
+        # Invitado solo ve Dashboard
+        menu = "📊 Dashboard"
+        st.sidebar.markdown("---")
+        st.sidebar.info("Acceso limitado: solo Dashboard")
+    else:
+        menu = st.sidebar.radio(
+            "Menú",
+            ["📊 Dashboard", "📂 Trámites Abiertos", "🔍 Consulta Cuenta",
+             "➕ Nuevo Trámite", "📥 Carga Masiva", "📋 Listado"],
+            label_visibility="collapsed",
+        )
+
     st.sidebar.divider()
     total = query_df("SELECT COUNT(*) as n FROM tramites").iloc[0]["n"]
     abiertos = query_df("SELECT COUNT(*) as n FROM tramites WHERE estado IN ('EN TRAMITE','PENDIENTE')").iloc[0]["n"]
     st.sidebar.metric("Total", f"{total:,}")
     st.sidebar.metric("Abiertos", f"{abiertos:,}")
+
     if menu == "📊 Dashboard":
-        page_dashboard()
+        page_dashboard(guest=(role == "guest"))
     elif menu == "📂 Trámites Abiertos":
         page_abiertos()
     elif menu == "🔍 Consulta Cuenta":
