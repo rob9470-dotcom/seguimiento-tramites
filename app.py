@@ -315,10 +315,11 @@ def page_dashboard(guest=False):
             except Exception:
                 st.dataframe(show, use_container_width=True, height=350)
 
+
 # ── Trámites Abiertos ──
 def page_abiertos():
     st.header("📂 Trámites Abiertos")
-    st.caption("Marca el check de uno o varios (o todos) y finalízalos. Las observaciones se guardan al ejecutar.")
+    st.caption("Solo se marcan como EJECUTADO los que tengan el check ✓ activado.")
 
     c1, c2, c3 = st.columns(3)
     with c1:
@@ -352,14 +353,30 @@ def page_abiertos():
 
     st.write(f"**{len(df)}** trámites abiertos")
 
-    # Check general: seleccionar / deseleccionar todos
-    seleccionar_todos = st.checkbox(
-        f"☑ Seleccionar TODOS los {len(df)} trámites de la lista",
-        key="ab_select_all",
-    )
+    # Botones marcar / desmarcar todos (más seguro que un checkbox pegajoso)
+    b1, b2, b3 = st.columns(3)
+    with b1:
+        if st.button("☑ Marcar todos", use_container_width=True):
+            st.session_state["ab_force_all"] = True
+            st.session_state["ab_force_none"] = False
+            # forzar recarga del editor
+            st.session_state.pop("editor_abiertos", None)
+            st.rerun()
+    with b2:
+        if st.button("☐ Desmarcar todos", use_container_width=True):
+            st.session_state["ab_force_all"] = False
+            st.session_state["ab_force_none"] = True
+            st.session_state.pop("editor_abiertos", None)
+            st.rerun()
+    with b3:
+        st.caption("Usa los checks de cada fila para elegir solo algunos.")
+
+    force_all = st.session_state.get("ab_force_all", False)
+    force_none = st.session_state.get("ab_force_none", False)
+    default_sel = True if force_all else False
 
     df_sel = df.copy()
-    df_sel.insert(0, "Seleccionar", seleccionar_todos)
+    df_sel.insert(0, "Seleccionar", default_sel)
 
     edited = st.data_editor(
         df_sel,
@@ -380,45 +397,56 @@ def page_abiertos():
         key="editor_abiertos",
     )
 
-    seleccionados = edited[edited["Seleccionar"] == True]["id"].tolist()
+    # SOLO los que quedaron en True en el editor
+    seleccionados = edited.loc[edited["Seleccionar"] == True, "id"].astype(int).tolist()
+    n = len(seleccionados)
+
+    st.info(f"Se cerrarán **{n}** trámite(s). Los que no tengan ✓ no se modifican.")
 
     st.divider()
     st.subheader("Finalizar seleccionados")
-    st.caption("La observación que escribas aquí se agregará al trámite al marcarlo como EJECUTADO.")
+    st.caption("La observación se guarda solo en los trámites que marques como EJECUTADO.")
 
     fecha_ejec = st.date_input("Fecha de ejecución", value=date.today(), key="ab_fejec")
     obs_extra = st.text_area(
         "Observación de ejecución (se guarda al finalizar)",
         key="ab_obs",
         height=100,
-        placeholder="Ej: Cerrada llave de corte, lectura 1234. Usuario presente...",
+        placeholder="Ej: Cerrada llave de corte, lectura 1234...",
     )
 
-    n = len(seleccionados)
-    if st.button(f"✅ Marcar {n} seleccionado(s) como EJECUTADO", type="primary",
-                 disabled=n == 0):
-        for tid in seleccionados:
-            row = df[df["id"] == tid].iloc[0]
-            val = row["observaciones"]
-            if val is None or (isinstance(val, float) and pd.isna(val)):
-                obs_actual = ""
-            else:
-                obs_actual = str(val).strip()
-                if obs_actual.lower() in ("none", "nan"):
+    if st.button(f"✅ Marcar {n} seleccionado(s) como EJECUTADO", type="primary", disabled=n == 0):
+        if n == 0:
+            st.warning("No hay filas con el check activado.")
+        else:
+            cerrados = 0
+            for tid in seleccionados:
+                row = df[df["id"] == tid].iloc[0]
+                val = row["observaciones"]
+                if val is None or (isinstance(val, float) and pd.isna(val)):
                     obs_actual = ""
-            extra = (obs_extra or "").strip()
-            if extra:
-                nueva_obs = (obs_actual + " | " + extra).strip(" |") if obs_actual else extra
-            else:
-                nueva_obs = obs_actual or None
-            execute("""
-                UPDATE tramites
-                SET fecha_ejecucion=?, estado='EJECUTADO',
-                    observaciones=?, updated_at=CURRENT_TIMESTAMP
-                WHERE id=?
-            """, (fecha_ejec.isoformat(), nueva_obs, int(tid)))
-        st.success(f"✅ {n} trámite(s) marcados como EJECUTADO.")
-        st.rerun()
+                else:
+                    obs_actual = str(val).strip()
+                    if obs_actual.lower() in ("none", "nan"):
+                        obs_actual = ""
+                extra = (obs_extra or "").strip()
+                if extra:
+                    nueva_obs = (obs_actual + " | " + extra).strip(" |") if obs_actual else extra
+                else:
+                    nueva_obs = obs_actual or None
+                execute("""
+                    UPDATE tramites
+                    SET fecha_ejecucion=?, estado='EJECUTADO',
+                        observaciones=?, updated_at=CURRENT_TIMESTAMP
+                    WHERE id=? AND estado IN ('EN TRAMITE', 'PENDIENTE')
+                """, (fecha_ejec.isoformat(), nueva_obs, int(tid)))
+                cerrados += 1
+            # limpiar flags de selección
+            st.session_state["ab_force_all"] = False
+            st.session_state["ab_force_none"] = False
+            st.session_state.pop("editor_abiertos", None)
+            st.success(f"✅ {cerrados} trámite(s) marcados como EJECUTADO. El resto no se tocó.")
+            st.rerun()
 
 # ── Nuevo Trámite ──
 def page_nuevo():
