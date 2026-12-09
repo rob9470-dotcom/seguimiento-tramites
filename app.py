@@ -644,6 +644,203 @@ def page_listado():
         csv = df.to_csv(index=False).encode("utf-8-sig")
         st.download_button("⬇️ Descargar CSV", csv, "tramites.csv", "text/csv")
 
+
+# ── Respaldo / Restaurar ──
+def page_respaldo():
+    st.header("💾 Respaldo y restauración")
+    st.markdown(
+        "Usa esta pantalla para **guardar una copia en tu celular o computadora** "
+        "y para **volver a cargar** los datos si Streamlit se reinicia y se pierden."
+    )
+    st.warning(
+        "⚠️ En Streamlit Cloud los datos se pueden borrar al reiniciar la app. "
+        "Descarga un respaldo cada vez que ingreses trámites importantes."
+    )
+
+    total = query_df("SELECT COUNT(*) as n FROM tramites").iloc[0]["n"]
+    abiertos = query_df(
+        "SELECT COUNT(*) as n FROM tramites WHERE estado IN ('EN TRAMITE','PENDIENTE')"
+    ).iloc[0]["n"]
+    k1, k2 = st.columns(2)
+    k1.metric("Registros actuales", f"{total:,}")
+    k2.metric("Abiertos", f"{abiertos:,}")
+
+    st.divider()
+    st.subheader("1️⃣ Descargar respaldo (guardar en tu equipo)")
+    st.caption("Se descarga un archivo CSV con TODOS los trámites. Guárdalo en Descargas, Drive o WhatsApp.")
+
+    df_all = query_df("""
+        SELECT id, mes, semana, cuenta, tipo, sector, referencia, asignado_a,
+               fecha_asignacion, fecha_ejecucion, estado, observaciones, valor,
+               created_at, updated_at
+        FROM tramites
+        ORDER BY id
+    """)
+
+    if df_all.empty:
+        st.info("No hay datos para respaldar.")
+    else:
+        csv_bytes = df_all.to_csv(index=False).encode("utf-8-sig")
+        nombre = f"respaldo_tramites_{date.today().isoformat()}.csv"
+        st.download_button(
+            f"⬇️ Descargar respaldo completo ({len(df_all):,} registros)",
+            data=csv_bytes,
+            file_name=nombre,
+            mime="text/csv",
+            type="primary",
+            use_container_width=True,
+        )
+        # También Excel si es posible
+        try:
+            import io
+            from openpyxl import Workbook
+            buf = io.BytesIO()
+            with pd.ExcelWriter(buf, engine="openpyxl") as writer:
+                df_all.to_excel(writer, index=False, sheet_name="tramites")
+            st.download_button(
+                f"⬇️ Descargar respaldo en Excel ({len(df_all):,} registros)",
+                data=buf.getvalue(),
+                file_name=f"respaldo_tramites_{date.today().isoformat()}.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                use_container_width=True,
+            )
+        except Exception:
+            pass
+
+    st.divider()
+    st.subheader("2️⃣ Restaurar desde un archivo")
+    st.caption(
+        "Sube un CSV o Excel que hayas descargado antes. "
+        "Puedes **agregar** solo los que falten o **reemplazar todo**."
+    )
+
+    modo = st.radio(
+        "Modo de restauración",
+        [
+            "Agregar solo registros nuevos (recomendado)",
+            "Reemplazar TODA la base con el archivo",
+        ],
+        key="restore_mode",
+    )
+    archivo = st.file_uploader(
+        "Elegir archivo de respaldo (.csv o .xlsx)",
+        type=["csv", "xlsx", "xls"],
+        key="restore_file",
+    )
+
+    if archivo is not None and st.button("🔄 Restaurar ahora", type="primary", use_container_width=True):
+        try:
+            name = (archivo.name or "").lower()
+            if name.endswith(".csv"):
+                df_up = pd.read_csv(archivo, dtype=str)
+            else:
+                df_up = pd.read_excel(archivo, dtype=str)
+
+            # Normalizar nombres de columnas
+            colmap = {c: c.strip().lower().replace(" ", "_") for c in df_up.columns}
+            df_up = df_up.rename(columns=colmap)
+
+            required = ["cuenta"]
+            if "cuenta" not in df_up.columns:
+                st.error("El archivo debe tener una columna **cuenta**.")
+                return
+
+            # Columnas opcionales
+            def col(name, default=None):
+                return name if name in df_up.columns else None
+
+            n_ok = 0
+            n_skip = 0
+
+            if "Reemplazar" in modo:
+                execute("DELETE FROM tramites")
+                st.info("Base anterior borrada. Cargando archivo...")
+
+            existing_ids = set()
+            if "Agregar" in modo:
+                try:
+                    existing_ids = set(
+                        query_df("SELECT id FROM tramites")["id"].astype(int).tolist()
+                    )
+                except Exception:
+                    existing_ids = set()
+
+            for _, row in df_up.iterrows():
+                cuenta = str(row.get("cuenta") or "").strip()
+                if not cuenta or cuenta.lower() in ("nan", "none"):
+                    continue
+
+                rid = row.get("id")
+                try:
+                    rid_int = int(float(rid)) if rid is not None and str(rid).strip() not in ("", "nan") else None
+                except Exception:
+                    rid_int = None
+
+                if "Agregar" in modo and rid_int is not None and rid_int in existing_ids:
+                    n_skip += 1
+                    continue
+
+                def g(key):
+                    v = row.get(key)
+                    if v is None or (isinstance(v, float) and pd.isna(v)):
+                        return None
+                    s = str(v).strip()
+                    if s.lower() in ("", "nan", "none"):
+                        return None
+                    return s
+
+                tipo = g("tipo")
+                sector = g("sector")
+                referencia = g("referencia")
+                asignado = g("asignado_a")
+                f_asig = g("fecha_asignacion")
+                f_ejec = g("fecha_ejecucion")
+                estado = g("estado") or ("EJECUTADO" if f_ejec else "EN TRAMITE")
+                obs = g("observaciones")
+                mes = g("mes")
+                semana = g("semana")
+                valor = g("valor")
+                try:
+                    valor_f = float(valor) if valor else None
+                except Exception:
+                    valor_f = None
+
+                if not mes and f_asig:
+                    try:
+                        d = date.fromisoformat(f_asig[:10])
+                        mes, semana = get_mes_semana(d)
+                    except Exception:
+                        pass
+
+                if "Reemplazar" in modo and rid_int is not None:
+                    execute("""
+                        INSERT INTO tramites (
+                            id, mes, semana, cuenta, tipo, sector, referencia, asignado_a,
+                            fecha_asignacion, fecha_ejecucion, estado, observaciones, valor
+                        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+                    """, (
+                        rid_int, mes, semana, cuenta, tipo, sector, referencia, asignado,
+                        f_asig, f_ejec, estado, obs, valor_f
+                    ))
+                else:
+                    execute("""
+                        INSERT INTO tramites (
+                            mes, semana, cuenta, tipo, sector, referencia, asignado_a,
+                            fecha_asignacion, fecha_ejecucion, estado, observaciones, valor
+                        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+                    """, (
+                        mes, semana, cuenta, tipo, sector, referencia, asignado,
+                        f_asig, f_ejec, estado, obs, valor_f
+                    ))
+                n_ok += 1
+
+            st.success(f"✅ Restauración lista: **{n_ok}** registros cargados" + (f", {n_skip} ya existían (omitidos)." if n_skip else "."))
+            st.balloons()
+            st.rerun()
+        except Exception as e:
+            st.error(f"No se pudo restaurar el archivo: {e}")
+
+
 # ── Main ──
 def main():
     if not DB_PATH.exists():
@@ -673,7 +870,7 @@ def main():
         menu = st.sidebar.radio(
             "Menú",
             ["📊 Dashboard", "📂 Trámites Abiertos", "🔍 Consulta Cuenta",
-             "➕ Nuevo Trámite", "📥 Carga Masiva", "📋 Listado"],
+             "➕ Nuevo Trámite", "📥 Carga Masiva", "📋 Listado", "💾 Respaldo"],
             label_visibility="collapsed",
         )
 
@@ -682,6 +879,24 @@ def main():
     abiertos = query_df("SELECT COUNT(*) as n FROM tramites WHERE estado IN ('EN TRAMITE','PENDIENTE')").iloc[0]["n"]
     st.sidebar.metric("Total", f"{total:,}")
     st.sidebar.metric("Abiertos", f"{abiertos:,}")
+
+    if role != "guest":
+        st.sidebar.markdown("---")
+        st.sidebar.caption("Respaldo rápido")
+        df_side = query_df("""
+            SELECT id, mes, semana, cuenta, tipo, sector, referencia, asignado_a,
+                   fecha_asignacion, fecha_ejecucion, estado, observaciones, valor
+            FROM tramites ORDER BY id
+        """)
+        if not df_side.empty:
+            st.sidebar.download_button(
+                "⬇️ Guardar respaldo CSV",
+                data=df_side.to_csv(index=False).encode("utf-8-sig"),
+                file_name=f"respaldo_tramites_{date.today().isoformat()}.csv",
+                mime="text/csv",
+                use_container_width=True,
+                key="sidebar_backup",
+            )
 
     if menu == "📊 Dashboard":
         page_dashboard(guest=(role == "guest"))
@@ -695,6 +910,8 @@ def main():
         page_masiva()
     elif menu == "📋 Listado":
         page_listado()
+    elif menu == "💾 Respaldo":
+        page_respaldo()
 
 if __name__ == "__main__":
     main()
